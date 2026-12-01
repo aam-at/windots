@@ -93,15 +93,16 @@ elseif (Test-Command 'scoop') {
         # Scoop reports a blocked app with Write-Host, which only *>&1 captures.
         $output = scoop update '*' *>&1
         $output | Out-Host
+        $script:scoopText = $output | Out-String
         # Scoop skips an app that is still running; name them so they can close.
         $script:blocked = @(
-            [regex]::Matches(($output | Out-String),
+            [regex]::Matches($script:scoopText,
                 'instances of "([^"]+)" are still running') |
                 ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
         )
     }
     foreach ($app in $script:blocked) {
-        if (-not (Stop-ForUpdate $app)) {
+        if (-not (Stop-ForUpdate $app $script:scoopText)) {
             $failures.Add("still running: $app")
             continue
         }

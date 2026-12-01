@@ -57,9 +57,10 @@ function Install-ScoopPackage {
         $updated = $LASTEXITCODE -eq 0
         $output | Out-Host
         # Only an app with an update that is running is blocked: ask, then retry.
-        if (Test-ScoopBlocked $Name ($output | Out-String)) {
+        $text = $output | Out-String
+        if (Test-ScoopBlocked $Name $text) {
             # A no leaves the app as it is, which is not a failure.
-            if (-not (Stop-ForUpdate $Name)) { return $true }
+            if (-not (Stop-ForUpdate $Name $text)) { return $true }
             try {
                 return Invoke-NativeCommand -Description "Scoop package update $Name" `
                     -Action { scoop update $Name }

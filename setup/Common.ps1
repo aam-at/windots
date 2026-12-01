@@ -246,9 +246,23 @@ function Test-ScoopBlocked([string]$App, [string]$Output) {
     $Output -match ('instances of "{0}" are still running' -f [regex]::Escape($App))
 }
 
+# Process ids in the table Scoop prints under "instances of $App are still running".
+# Scoop saw those running even when our own path scan did not (gpgol-client).
+function Get-ScoopBlockingIds([string]$App, [string]$Output) {
+    $start = $Output.IndexOf(('instances of "{0}" are still running' -f $App))
+    if ($start -lt 0) { return @() }
+    $block = $Output.Substring($start)
+    $end = $block.IndexOf('Running process detected')
+    if ($end -ge 0) { $block = $block.Substring(0, $end) }
+    @([regex]::Matches($block,
+            '(?m)^\s*\d+\s+[\d.,]+\s+[\d.,]+\s+[\d.,]+\s+(\d+)\s+\d+\s+\S') |
+            ForEach-Object { [int]$_.Groups[1].Value })
+}
+
 # Processes of a Scoop app: those running from its folder, plus the $liveApps names
-# (AutoHotkey's shim copy runs from scoop\shims, outside the folder).
-function Get-ScoopAppProcesses([string]$App) {
+# (AutoHotkey's shim copy runs from scoop\shims, outside the folder) and the
+# $ReportedIds Scoop itself named.
+function Get-ScoopAppProcesses([string]$App, [int[]]$ReportedIds = @()) {
     $names = @($liveApps | Where-Object ScoopApp -EQ $App | ForEach-Object Processes)
     $fromFolder = @(Get-RunningScoopApps | Where-Object Name -EQ $App |
             ForEach-Object Group)
@@ -256,7 +270,11 @@ function Get-ScoopAppProcesses([string]$App) {
     if ($names) {
         $byName = @(Get-Process -Name $names -ErrorAction SilentlyContinue)
     }
-    @($fromFolder + $byName) | Sort-Object Id -Unique
+    $reported = @()
+    if ($ReportedIds) {
+        $reported = @(Get-Process -Id $ReportedIds -ErrorAction SilentlyContinue)
+    }
+    @($fromFolder + $byName + $reported) | Sort-Object Id -Unique
 }
 
 # Apps Stop-ForUpdate stopped in this run; only these are started again.
@@ -265,14 +283,15 @@ $script:stoppedApps = [System.Collections.Generic.List[string]]::new()
 # Stops the running processes of a Scoop app whose update is blocked. $autoStopApps
 # close gracefully without asking, so their windows save state; other apps ask
 # first. Returns $true when the update can go ahead.
-function Stop-ForUpdate([string]$App) {
+function Stop-ForUpdate([string]$App, [string]$ScoopOutput = '') {
     if (Get-RunningScoopApps -HostProcessesOnly | Where-Object Name -EQ $App) {
         Write-Warn ("$App is hosting this script or its parent shell; it is not " +
             'updated. Close those sessions and run scripts\Update-Apps.cmd ' +
             'from Explorer to update from Windows PowerShell instead.')
         return $false
     }
-    $procs = @(Get-ScoopAppProcesses $App)
+    $ids = @(Get-ScoopBlockingIds $App $ScoopOutput)
+    $procs = @(Get-ScoopAppProcesses $App $ids)
     if (-not $procs) { return $true }
     if ($App -in @($autoStopApps | ForEach-Object ScoopApp)) {
         if ($DryRun) {
@@ -286,12 +305,12 @@ function Stop-ForUpdate([string]$App) {
         $script:stoppedApps.Add($App)
         # Closing a window can leave background processes or spawn new children.
         # Refresh the list, then wait for forced exits before Scoop checks again.
-        $remaining = @(Get-ScoopAppProcesses $App)
+        $remaining = @(Get-ScoopAppProcesses $App $ids)
         if ($remaining) {
             $remaining | Stop-Process -Force -ErrorAction SilentlyContinue
             $remaining | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
         }
-        if (@(Get-ScoopAppProcesses $App).Count -gt 0) {
+        if (@(Get-ScoopAppProcesses $App $ids).Count -gt 0) {
             Write-Warn "$App is still running after closing it; it is not updated."
             Restart-ScoopLiveApp $App
             return $false
